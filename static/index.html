@@ -537,6 +537,8 @@ let pongResolve = null;
 let downloadBytes = 0;
 let downloadStart = 0;
 let downloadResolve = null;
+let downloadTarget = 0;
+let downloadLastUI = 0;
 let uploadAckBytes = 0;
 let uploadResolve = null;
 let uploadTotalBytes = 0;
@@ -564,6 +566,14 @@ function handleMessage(msg) {
 function handleBinary(buf) {
   // Download data arriving
   downloadBytes += buf.byteLength - 8; // subtract 8-byte ts header
+  if (!downloadTarget) return;
+  // Throttle UI updates to ~10/s; frames can arrive thousands of times per second
+  const now = performance.now();
+  if (now - downloadLastUI < 100 && downloadBytes < downloadTarget) return;
+  downloadLastUI = now;
+  setPhase('Download test', Math.min(100, Math.round((downloadBytes / downloadTarget) * 100)));
+  const elapsed = (now - downloadStart) / 1000;
+  if (elapsed > 0) setMetricValue('vDown', ((downloadBytes * 8) / 1e6 / elapsed).toFixed(1));
 }
 
 // ── Test runner ───────────────────────────────────────────────────────────────
@@ -608,6 +618,8 @@ async function runTest() {
     setMetricActive('mDown');
 
     downloadBytes = 0;
+    downloadTarget = size;
+    downloadLastUI = 0;
     downloadStart = performance.now();
 
     await new Promise((res) => {
@@ -615,6 +627,7 @@ async function runTest() {
       ws.send(JSON.stringify({ type: 'download', bytes: size }));
     });
 
+    downloadTarget = 0;
     const dlElapsed = (performance.now() - downloadStart) / 1000;
     const dlMbps = (downloadBytes * 8) / 1e6 / dlElapsed;
     setMetricValue('vDown', dlMbps.toFixed(1));
