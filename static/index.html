@@ -396,8 +396,8 @@
       <label>Payload size</label>
       <select id="cfgSize">
         <option value="1048576">1 MB</option>
-        <option value="4194304" selected>4 MB</option>
-        <option value="419430400">400 MB</option>
+        <option value="419430400" selected>400 MB</option>
+        <option value="2147483648">2 GB</option>
         <option value="4294967296">4 GB</option>
       </select>
     </div>
@@ -873,9 +873,11 @@ function clearLog() {
   document.getElementById('logBody').innerHTML = '';
 }
 
-// Pre-fill with current hostname
+// Pre-fill with the server this page came from. Use location.host (host plus any
+// port the page was loaded on) so it works both directly (http://host:8765) and
+// behind a TLS reverse proxy (https://host → wss://host/ws).
 const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-document.getElementById('wsUrl').value = `${proto}//${location.hostname}:8765/ws`;
+document.getElementById('wsUrl').value = `${proto}//${location.host}/ws`;
 </script>
 
 </body>

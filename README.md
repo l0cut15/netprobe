@@ -47,7 +47,7 @@ The client page and the test server are independent — the page just needs to r
 
 | Option          | Default | Notes                                  |
 |-----------------|---------|----------------------------------------|
-| Payload size    | 4 MB    | Larger = more accurate throughput      |
+| Payload size    | 400 MB  | Larger = more accurate throughput      |
 | Ping count      | 20      | More pings = better jitter estimate    |
 | Ping interval   | 100 ms  | Lower = finer jitter resolution        |
 
