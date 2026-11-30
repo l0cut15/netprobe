@@ -26,6 +26,15 @@ const (
 	MsgDownload = "download"
 	MsgUpload   = "upload"
 	MsgAck      = "ack"
+
+	MsgDownloadDone = "download_done"
+	MsgUploadReady  = "upload_ready"
+)
+
+const (
+	defaultDownload = 4 * 1024 * 1024        // 4 MB
+	maxDownload     = 5 * 1024 * 1024 * 1024 // 5 GB
+	chunkSize       = 64 * 1024              // 64 KB per frame
 )
 
 type ControlMsg struct {
@@ -63,43 +72,39 @@ func handleWS(w http.ResponseWriter, r *http.Request) {
 			case MsgPing:
 				// Echo back with server receive timestamp
 				resp, _ := json.Marshal(map[string]interface{}{
-					"type":      MsgPong,
-					"clientTS":  ctrl.TS,
-					"serverTS":  time.Now().UnixMilli(),
+					"type":     MsgPong,
+					"clientTS": ctrl.TS,
+					"serverTS": time.Now().UnixMilli(),
 				})
 				conn.WriteMessage(websocket.TextMessage, resp)
 
 			case MsgDownload:
 				// Stream binary payload of requested size
 				size := ctrl.Bytes
-				if size <= 0 || size > 5*1024*1024*1024 {
-					size = 4 * 1024 * 1024 // default 4 MB
+				if size <= 0 || size > maxDownload {
+					size = defaultDownload
 				}
-				chunkSize := 64 * 1024 // 64 KB chunks
+				// Each frame: 8-byte server timestamp (ms) followed by payload.
+				// One buffer is reused for every frame; only the timestamp changes.
+				frame := make([]byte, 8+chunkSize)
+				for i := range frame[8:] {
+					frame[8+i] = byte(i & 0xFF) // non-zero pattern
+				}
 				sent := int64(0)
-				buf := make([]byte, chunkSize)
-				// Fill with non-zero pattern
-				for i := range buf {
-					buf[i] = byte(i & 0xFF)
-				}
 				for sent < size {
-					remaining := size - sent
-					chunk := buf
-					if remaining < int64(chunkSize) {
-						chunk = buf[:remaining]
+					n := int64(chunkSize)
+					if remaining := size - sent; remaining < n {
+						n = remaining
 					}
-					// Prepend 8-byte server timestamp so client can verify freshness
-					frame := make([]byte, 8+len(chunk))
 					binary.BigEndian.PutUint64(frame[:8], uint64(time.Now().UnixMilli()))
-					copy(frame[8:], chunk)
-					if err := conn.WriteMessage(websocket.BinaryMessage, frame); err != nil {
+					if err := conn.WriteMessage(websocket.BinaryMessage, frame[:8+n]); err != nil {
 						return
 					}
-					sent += int64(len(chunk))
+					sent += n
 				}
 				// Signal done
 				done, _ := json.Marshal(map[string]interface{}{
-					"type":  "download_done",
+					"type":  MsgDownloadDone,
 					"bytes": sent,
 				})
 				conn.WriteMessage(websocket.TextMessage, done)
@@ -107,7 +112,7 @@ func handleWS(w http.ResponseWriter, r *http.Request) {
 			case MsgUpload:
 				// Just signal ready; client will send binary frames
 				ready, _ := json.Marshal(map[string]interface{}{
-					"type": "upload_ready",
+					"type": MsgUploadReady,
 				})
 				conn.WriteMessage(websocket.TextMessage, ready)
 			}

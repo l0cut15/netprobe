@@ -487,40 +487,40 @@ function toggleConnect() {
   setStatus('running', 'Connecting…');
   log(`Connecting to ${url}`);
 
+  let sock;
   try {
-    ws = new WebSocket(url);
+    sock = ws = new WebSocket(url);
   } catch(e) {
     setStatus('error', 'Invalid URL');
     log(e.message, 'err');
     return;
   }
 
-  ws.binaryType = 'arraybuffer';
+  sock.binaryType = 'arraybuffer';
 
-  ws.onopen = () => {
+  // Each handler ignores events from a socket that has since been replaced
+  // (e.g. an old one still closing after an abort while a new one connects).
+  sock.onopen = () => {
+    if (ws !== sock) return;
     setStatus('live', 'Connected');
     log('Connection established', 'ok');
     document.getElementById('btnConnect').textContent = 'Disconnect';
     document.getElementById('btnRun').disabled = false;
   };
 
-  ws.onclose = () => {
-    setStatus('idle', 'Disconnected');
-    log('Connection closed', 'warn');
-    document.getElementById('btnConnect').textContent = 'Connect';
-    document.getElementById('btnRun').disabled = true;
-    document.getElementById('btnAbort').disabled = true;
-    ws = null;
-    if (running) { aborted = true; running = false; }
-    if (resolvePhase) { resolvePhase(null); resolvePhase = null; }
+  sock.onclose = () => {
+    if (ws !== sock) return;
+    markDisconnected();
   };
 
-  ws.onerror = () => {
+  sock.onerror = () => {
+    if (ws !== sock) return;
     setStatus('error', 'Connection error');
     log('WebSocket error', 'err');
   };
 
-  ws.onmessage = (evt) => {
+  sock.onmessage = (evt) => {
+    if (ws !== sock) return;
     if (typeof evt.data === 'string') {
       try {
         const msg = JSON.parse(evt.data);
@@ -530,6 +530,17 @@ function toggleConnect() {
       handleBinary(evt.data);
     }
   };
+}
+
+// Detach from the current socket and reset the UI. Safe to call more than once.
+function markDisconnected() {
+  ws = null;
+  setStatus('idle', 'Disconnected');
+  log('Connection closed', 'warn');
+  document.getElementById('btnConnect').textContent = 'Connect';
+  document.getElementById('btnRun').disabled = true;
+  document.getElementById('btnAbort').disabled = true;
+  if (running) abortTest(); // release any pending ping/download/upload wait
 }
 
 // ── Message routing ───────────────────────────────────────────────────────────
@@ -542,6 +553,8 @@ let downloadLastUI = 0;
 let uploadAckBytes = 0;
 let uploadResolve = null;
 let uploadTotalBytes = 0;
+let uploadStart = 0;
+let uploadLastUI = 0;
 
 function handleMessage(msg) {
   switch(msg.type) {
@@ -556,6 +569,15 @@ function handleMessage(msg) {
       break;
     case 'ack':
       uploadAckBytes += msg.bytes;
+      if (uploadResolve && uploadTotalBytes) {
+        const now = performance.now();
+        if (now - uploadLastUI >= 100 || uploadAckBytes >= uploadTotalBytes) {
+          uploadLastUI = now;
+          setPhase('Upload test', Math.min(100, Math.round((uploadAckBytes / uploadTotalBytes) * 100)));
+          const elapsed = (now - uploadStart) / 1000;
+          if (elapsed > 0) setMetricValue('vUp', ((uploadAckBytes * 8) / 1e6 / elapsed).toFixed(1));
+        }
+      }
       if (uploadAckBytes >= uploadTotalBytes && uploadResolve) {
         uploadResolve(uploadAckBytes); uploadResolve = null;
       }
@@ -599,6 +621,7 @@ async function runTest() {
       if (aborted) throw new Error('aborted');
       const ts = Date.now();
       const rtt = await sendPing(ts);
+      if (aborted) throw new Error('aborted');
       rttSamples.push(rtt);
       updateSparkline(rttSamples);
       const avg = mean(rttSamples);
@@ -626,6 +649,7 @@ async function runTest() {
       downloadResolve = res;
       ws.send(JSON.stringify({ type: 'download', bytes: size }));
     });
+    if (aborted) throw new Error('aborted');
 
     downloadTarget = 0;
     const dlElapsed = (performance.now() - downloadStart) / 1000;
@@ -646,24 +670,25 @@ async function runTest() {
       resolvePhase = res;
       ws.send(JSON.stringify({ type: 'upload' }));
     });
+    if (aborted) throw new Error('aborted');
 
     uploadAckBytes = 0;
     uploadTotalBytes = size;
     const chunkSize = 64 * 1024;
-    const uploadStart = performance.now();
+    uploadStart = performance.now();
+    uploadLastUI = 0;
     const chunk = new ArrayBuffer(chunkSize);
 
     let sent = 0;
     await new Promise((res) => {
       uploadResolve = res;
       const sendChunk = () => {
-        if (aborted) { res(); return; }
+        if (aborted || !ws) { res(); return; }
         while (sent < size) {
           const remaining = size - sent;
           const payload = remaining < chunkSize ? chunk.slice(0, remaining) : chunk;
           ws.send(payload);
           sent += payload.byteLength;
-          setPhase('Upload test', Math.round((sent/size)*100));
           if (ws.bufferedAmount > 4 * 1024 * 1024) {
             setTimeout(sendChunk, 50);
             return;
@@ -672,6 +697,7 @@ async function runTest() {
       };
       sendChunk();
     });
+    if (aborted) throw new Error('aborted');
 
     const ulElapsed = (performance.now() - uploadStart) / 1000;
     const ulMbps = (size * 8) / 1e6 / ulElapsed;
@@ -697,7 +723,17 @@ async function runTest() {
 function abortTest() {
   aborted = true;
   if (pongResolve) { pongResolve(null); pongResolve = null; }
-  if (downloadResolve) { downloadResolve(0); downloadResolve = null; }
+  if (downloadResolve) {
+    downloadResolve(0); downloadResolve = null;
+    // The server streams the whole payload and can't be interrupted; disconnect so
+    // leftover frames and a late download_done can't leak into the next test.
+    if (ws) {
+      log('Disconnecting to stop the download stream — reconnect to test again', 'warn');
+      const old = ws;
+      markDisconnected();
+      old.close();
+    }
+  }
   if (uploadResolve) { uploadResolve(0); uploadResolve = null; }
   if (resolvePhase) { resolvePhase(null); resolvePhase = null; }
 }
@@ -705,12 +741,16 @@ function abortTest() {
 // ── Ping helper ───────────────────────────────────────────────────────────────
 function sendPing(ts) {
   return new Promise((res) => {
-    pongResolve = (msg) => {
+    const timer = setTimeout(() => {
+      if (pongResolve === resolver) { pongResolve = null; resolver(null); }
+    }, 5000);
+    const resolver = (msg) => {
+      clearTimeout(timer);
       if (!msg) { res(9999); return; }
       res(Date.now() - msg.clientTS);
     };
+    pongResolve = resolver;
     ws.send(JSON.stringify({ type: 'ping', ts }));
-    setTimeout(() => { if (pongResolve) { pongResolve(null); } }, 5000);
   });
 }
 
@@ -818,7 +858,13 @@ function log(msg, cls='') {
   const ts = new Date().toLocaleTimeString('en-GB', {hour12:false});
   const entry = document.createElement('div');
   entry.className = 'log-entry';
-  entry.innerHTML = `<span class="log-ts">${ts}</span><span class="log-msg ${cls}">${msg}</span>`;
+  const tsEl = document.createElement('span');
+  tsEl.className = 'log-ts';
+  tsEl.textContent = ts;
+  const msgEl = document.createElement('span');
+  msgEl.className = `log-msg ${cls}`;
+  msgEl.textContent = msg;
+  entry.append(tsEl, msgEl);
   body.appendChild(entry);
   body.scrollTop = body.scrollHeight;
 }
