@@ -397,6 +397,7 @@
       <select id="cfgSize">
         <option value="1048576">1 MB</option>
         <option value="419430400" selected>400 MB</option>
+        <option value="1073741824">1 GB</option>
         <option value="2147483648">2 GB</option>
         <option value="4294967296">4 GB</option>
       </select>
@@ -762,7 +763,8 @@ const jitter = arr => {
   return mean(diffs);
 };
 const sleep  = ms => new Promise(r => setTimeout(r, ms));
-const fmtBytes = b => b >= 1e9 ? `${(b/1e9).toFixed(1)} GB` : b >= 1e6 ? `${(b/1e6).toFixed(0)} MB` : `${(b/1e3).toFixed(0)} KB`;
+// Binary units, to match the payload size options (1 GB = 1024³ bytes)
+const fmtBytes = b => b >= 2**30 ? `${+(b/2**30).toFixed(1)} GB` : b >= 2**20 ? `${(b/2**20).toFixed(0)} MB` : `${(b/2**10).toFixed(0)} KB`;
 
 // ── Sparkline ─────────────────────────────────────────────────────────────────
 function updateSparkline(samples) {
