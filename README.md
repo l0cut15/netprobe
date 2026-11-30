@@ -136,3 +136,7 @@ docker compose logs -f
 
 - There's no authentication. Anyone who can reach the port can run tests, and a single test can move gigabytes of traffic. Don't expose it to the internet without access control in front of it.
 - The WebSocket endpoint accepts connections from any origin (`CheckOrigin` always returns true), so pages from other hosts can use it. That's what lets you test between hosts; tighten it in `server/main.go` if you don't need that.
+
+## License
+
+[MIT](LICENSE)
