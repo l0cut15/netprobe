@@ -135,8 +135,13 @@ func main() {
 		port = "8765"
 	}
 
+	staticDir := os.Getenv("STATIC_DIR")
+	if staticDir == "" {
+		staticDir = "/static"
+	}
+
 	// Serve static files (the client HTML)
-	fs := http.FileServer(http.Dir("/static"))
+	fs := http.FileServer(http.Dir(staticDir))
 	http.Handle("/", fs)
 	http.HandleFunc("/ws", handleWS)
 
